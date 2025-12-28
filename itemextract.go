@@ -14,7 +14,7 @@ import (
 // ItemExtractor takes in a region file and a string to search for.
 // Finds the count of that item in the chests, hoppers, and shulker boxes.
 // Returns the count.
-func ItemExtractor(file string, search string) int {
+func ItemExtractor(file string) map[string]int {
 	var chests [][]byte
 	var hoppers [][]byte
 	var boxes [][]byte
@@ -23,6 +23,7 @@ func ItemExtractor(file string, search string) int {
 	var wg2 sync.WaitGroup
 	ch := make(chan []byte)
 	ch2 := make(chan []byte)
+	ch3 := make(chan []byte)
 	done := make(chan bool)
 
 	mcRegion, err := region.Open(file)
@@ -41,7 +42,7 @@ func ItemExtractor(file string, search string) int {
 				continue
 			}
 			wg.Add(1)
-			go processChunk(chunk, ch, ch2, &wg)
+			go processChunk(chunk, ch, ch2, ch3, &wg)
 		}
 	}
 	go func() {
@@ -62,29 +63,52 @@ func ItemExtractor(file string, search string) int {
 			hoppers = append(hoppers, value2)
 		}
 	}()
+	go func() {
+		defer wg2.Done()
+		for value3 := range ch3 {
+			boxes = append(boxes, value3)
+		}
+	}()
 
 	wg2.Wait()
 	_ = mcRegion.Close()
 	<-done
-	var totalCount = 0
+	combinedMap := make(map[string]int)
 
-	count, box := Chest(chests, search)
-	totalCount += count
+	items, box := Chest(chests)
+	for key, value := range items {
+		if _, exists := combinedMap[key]; exists {
+			combinedMap[key] += value
+			continue
+		}
+		combinedMap[key] = value
+	}
 	boxes = append(boxes, box...)
 
-	count, box = Hopper(hoppers, search)
-	totalCount += count
+	items, box = Hopper(hoppers)
+	for key, value := range items {
+		if _, exists := combinedMap[key]; exists {
+			combinedMap[key] += value
+			continue
+		}
+		combinedMap[key] = value
+	}
 	boxes = append(boxes, box...)
 
-	count = ShulkerBox(boxes, search)
-	totalCount += count
-
-	return totalCount
+	items = ShulkerBox(boxes)
+	for key, value := range items {
+		if _, exists := combinedMap[key]; exists {
+			combinedMap[key] += value
+			continue
+		}
+		combinedMap[key] = value
+	}
+	return combinedMap
 }
 
 // processChunk takes in a chunk, a channel for each block entity type, and a waitgroup.
 // Finds the block entities and sends them to the appropriate channel.
-func processChunk(chunk []byte, ch chan []byte, ch2 chan []byte, wg *sync.WaitGroup) {
+func processChunk(chunk []byte, ch chan []byte, ch2 chan []byte, ch3 chan []byte, wg *sync.WaitGroup) {
 	defer wg.Done()
 	var c save.Chunk
 	err := c.Load(chunk)
@@ -105,9 +129,14 @@ func processChunk(chunk []byte, ch chan []byte, ch2 chan []byte, wg *sync.WaitGr
 			if datatype == jsonparser.String && string(res) == "minecraft:chest" {
 				ch <- jsonOb
 			}
+			if datatype == jsonparser.String && strings.HasSuffix(string(res), "shulker_box") { //only works for normal shulker boxes for some reason
+				ch3 <- jsonOb
+			}
+
 			if datatype2 == jsonparser.String && string(res2) == "minecraft:hopper" {
 				ch2 <- jsonOb
-			} //add droppers and shulkers maybe
+			}
+			//TODO add droppers and shulkers and barrelells
 		}
 	}
 }
